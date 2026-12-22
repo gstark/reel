@@ -24,13 +24,26 @@ func benchmark(_ options: Options, clips: [Clip]) async throws {
         for clip in clips {
             let driver = Driver(clip)
             defer { driver.window.close() }
-            guard await driver.ready() else { throw Problem("Cannot read \(clip.name) opening draw and thumbnail") }
+            var ready = false
+            repeat {
+                await Screen.unlocked()
+                ready = await driver.ready()
+            } while !ready && Screen.isLocked
+            guard ready else { throw Problem("Cannot read \(clip.name) opening draw and thumbnail") }
             let new = Usage.decoders().subtracting(existing)
             let decoder = new.count == 1 ? new.first : nil
             for name in scenarios {
                 fputs("Run \(run) \(clip.name) \(name)\n", stderr)
-                let trial = try await driver.measure(name, decoder: decoder, quick: options.quick)
-                report.trials.append(trial)
+                var trial: Trial?
+                while trial == nil {
+                    await Screen.unlocked()
+                    do {
+                        let result = try await driver.measure(name, decoder: decoder, quick: options.quick)
+                        // A lock during the trial makes it invalid, so run it again.
+                        if !Screen.isLocked { trial = result }
+                    } catch where Screen.isLocked {}
+                }
+                report.trials.append(trial!)
             }
         }
     }

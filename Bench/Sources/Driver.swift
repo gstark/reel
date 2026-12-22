@@ -5,6 +5,21 @@ func wait(_ seconds: Double) async {
     if seconds > 0 { try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
 }
 
+/// macOS draws no windows while the screen is locked, so no picture can be measured.
+enum Screen {
+    static var isLocked: Bool {
+        (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+    }
+
+    static func unlocked() async {
+        guard isLocked else { return }
+        fputs("The screen is locked. Unlock the Mac to continue.\n", stderr)
+        while isLocked { await wait(1) }
+        // The windows need a moment before they draw again.
+        await wait(2)
+    }
+}
+
 @MainActor
 func until(_ timeout: Double, _ condition: () -> Bool) async -> Bool {
     let deadline = now() + timeout

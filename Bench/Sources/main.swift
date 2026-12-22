@@ -16,7 +16,7 @@ Task { @MainActor in
     do {
         let options = try Options(args)
         let process = ProcessInfo.processInfo
-        let activity = process.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Playback timing")
+        let activity = process.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled], reason: "Playback timing")
         defer { process.endActivity(activity) }
         if options.command == "bench" {
             try await benchmark(options, clips: Clip.load(options.clip))
@@ -24,9 +24,11 @@ Task { @MainActor in
         }
         instrumentChecks()
         for clip in try Clip.load(options.clip) {
+            await Screen.unlocked()
             let driver = Driver(clip)
             await driver.regression()
             driver.window.close()
+            guard !Screen.isLocked else { throw Problem("The screen locked during the checks. Run them again.") }
         }
         print("\(checks) checks, \(failures) failures")
         exit(failures == 0 ? 0 : 1)

@@ -41,7 +41,7 @@ Each sidecar contains frame start times and keyframe times in seconds from ffpro
 
 ## What the tool observes
 
-The tool prohibits activation. It orders a transparent window behind other windows before the controller can activate it. AppKit can keep a small part of the transparent window inside the screen bounds. The window ignores pointer input. ReelBench mutes the player. The generated audio contains only silence. The tool uses its own bundle identifier. It writes temporary exports and PNG files under `build/`. It never calls the clipboard commands.
+The tool prohibits activation. It orders a transparent window behind other windows before the controller can activate it. AppKit can keep a small part of the transparent window inside the screen bounds. The window ignores pointer input. ReelBench mutes the player. The generated audio contains only silence. macOS draws no windows while the screen is locked. The tool keeps the display awake. If the screen locks, the benchmark waits and repeats the interrupted trial. The checks wait before each clip, and they stop if the screen locks during a clip. The tool uses its own bundle identifier. It writes temporary exports and PNG files under `build/`. It never calls the clipboard commands.
 
 The probe exchanges the video layer draw method in the tool process. It calls the original method first. It reads only the grid rectangle from the OpenGL framebuffer. The wall clock uses system uptime in seconds. A draw records the time after readback, the picture ID when readable, and the probe cost. This measures a rendered picture before desktop composition. The probe can stall the GPU. Compare runs with the same probe and display settings.
 
