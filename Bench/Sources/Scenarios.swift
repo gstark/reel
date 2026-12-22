@@ -10,9 +10,9 @@ struct Trial: Codable {
 
 @MainActor
 func benchmark(_ options: Options, clips: [Clip]) async throws {
-    let names = ["strip", "steps"] + Gesture.allCases.map(\.rawValue)
+    let names = ["strip", "skim", "steps"] + Gesture.allCases.map(\.rawValue)
     let scenarios = names.flatMap { name in
-        name == "strip" ? [name] : [name + "-paused", name + "-playing"]
+        name == "strip" || name == "skim" ? [name] : [name + "-paused", name + "-playing"]
     }.filter { name in
         guard let filter = options.scenario else { return true }
         return name == filter || name.hasPrefix(filter + "-")
@@ -40,9 +40,9 @@ func benchmark(_ options: Options, clips: [Clip]) async throws {
 extension Driver {
     func measure(_ name: String, decoder: pid_t?, quick: Bool) async throws -> Trial {
         let playing = name.hasSuffix("-playing")
-        let start = name == "strip" ? 32 : 42
+        let start = name == "strip" ? 32 : name == "skim" ? skimStart : 42
         guard await prepare(start) else { throw Problem("Cannot prepare \(clip.name) \(name) \(evidence)") }
-        _ = await until(1) { fullStrip && abs((middle?.time ?? -1) - clip.times[start]) < 0.001 }
+        _ = await until(2) { fullStrip && abs((middle?.time ?? -1) - clip.times[start]) < 0.001 }
         let pids = [getpid(), decoder].compactMap { $0 }
         let before = pids.map { Usage(pid: $0)?.mib ?? 0 }
         if playing {
@@ -88,6 +88,8 @@ extension Driver {
             trial.metrics["endTime"] = player.position
             // Playback moves on from the target, so only a paused drag can hold it.
             if !player.isPaused { trial.metrics["held"] = nil }
+            // The pointer rests on each slot for a few ticks, and a rest ends a stall.
+            if trial.scenario == "skim" { trial.metrics["stallMS"] = nil }
         }
         let active = trial.draws.filter { $0.wall >= begin }
         trial.metrics["draws"] = Double(active.count)
@@ -103,6 +105,11 @@ extension Driver {
         var lastInput = now()
         if name == "strip" {
             return await travel(start, quick: quick, counter: counter, metrics: &trial.metrics)
+        } else if name == "skim" {
+            let skim = await skim(samples: quick ? 36 : 120)
+            lastInput = skim.release
+            trial.drag = skim
+            await wait(lastInput + 1 - now())
         } else if name.hasPrefix("steps") {
             let count = quick ? 4 : 15
             for index in 0..<count * 2 {

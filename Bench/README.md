@@ -22,7 +22,7 @@ just bench-compare build/bench/A.json build/bench/B.json
 - Use `just test` to run the regression checks. The small clips run at the same time, and then the 4K clip runs alone. Each clip prints its own summary. A failure gives a nonzero exit status. Frame indices and picture IDs start at zero. Strip numbers start at one.
 - Use `just bench` to run three trials per case. The tool prints Markdown. It saves the summary and JSON under `build/bench/`. Each name includes the UTC start time and label.
 - Use `--quick` for one short trial. Use `--clip` with a file name or its stem.
-- Use `--scenario` with `strip`, `steps`, `sweep`, `bursts`, `reversals`, or `fine`. Add `-paused` or `-playing` to select a start state. The strip requires a pause.
+- Use `--scenario` with `strip`, `skim`, `steps`, `sweep`, `bursts`, `reversals`, or `fine`. Add `-paused` or `-playing` to select a start state. The strip and the skim require a pause and take no suffix.
 - Replace A and B in the example with the two report names. The comparison uses B minus A. The percentage uses A as the base. A dash means that the value is unavailable.
 
 The test and benchmark recipes build Release into `build/`. They make missing clips. The executable is `build/Build/Products/Release/ReelBench`. Its commands are `test`, `bench`, and `compare`.
@@ -45,7 +45,7 @@ The tool prohibits activation. It orders a transparent window behind other windo
 
 The probe exchanges the video layer draw method in the tool process. It calls the original method first. It reads only the grid rectangle from the OpenGL framebuffer. The wall clock uses system uptime in seconds. A draw records the time after readback, the picture ID when readable, and the probe cost. This measures a rendered picture before desktop composition. The probe can stall the GPU. Compare runs with the same probe and display settings.
 
-The slider receives a mouse down directly. A serial queue schedules drag and release events at 60 Hz. The tracking loop posts them to the window. It skips obsolete moves if the main thread blocks. It always sends the last move and release. A forwarding target records the requested slider time before each real action. The log also records the last mpv position for diagnosis. It never uses that position as a picture ID. The fine drag moves 240 points away from the slider. Bursts use seed 731. Full drags schedule 120 moves in 2 seconds. Quick drags schedule 36.
+The slider receives a mouse down directly. A serial queue schedules drag and release events at 60 Hz. The tracking loop posts them to the window. It skips obsolete moves if the main thread blocks. It always sends the last move and release. A forwarding target records the requested slider time before each real action. The log also records the last mpv position for diagnosis. It never uses that position as a picture ID. The fine drag moves 240 points away from the slider. Bursts use seed 731. Full drags schedule 120 moves in 2 seconds. Quick drags schedule 36. A skim moves the pointer over the strip to the last slot and back to the first with the same counts. It starts near the end of the first keyframe span, where an exact seek decodes the most frames.
 
 ## Metrics
 
@@ -56,12 +56,12 @@ Tables give the median and the minimum and maximum across trials. A partial coun
 | updates, updatesPerSecond | Changes of readable picture ID during the drag and changes per second |
 | inputHz | Slider actions per second during the drag. A busy main thread can reduce the rate. |
 | errorSeconds, errorFrames | Absolute distance from each request to the last rendered picture. Seconds use frame start times. Frames use the last start at or before the request. The suffix gives the median, 90th percentile, or maximum. |
-| stallMS | Longest time in milliseconds with pointer motion and no picture change. Holds end a stall. |
+| stallMS | Longest time in milliseconds with pointer motion and no picture change. Holds end a stall. A skim has no value, because the pointer rests on each slot. |
 | hit, exactMS, held | A hit means the requested picture appeared by one second after release. Time starts at release and is zero if the picture was already visible. A miss has no time. Held is one if the picture is correct at one second. Drags from playback have no held value, because playback continues after the release. |
 | draws, unreadableDraws, unreadableInputs | Draw count, draws with no valid ID, and requests with no readable picture. Error statistics omit unreadable samples. |
 | probeMS, probeP90MS | Median and 90th percentile of the readback and ID decode time in milliseconds |
 | travelFrames, middleMS, filledMS, filled | Requested wheel steps, then milliseconds from the last input to the correct middle time and picture, and to a complete strip. Filled is one on success. The timeout is two seconds, or one for quick runs. |
-| thumbnails | Indexed reads count small images that Core Image creates on worker threads. Matroska counts newly published batches. The count includes the rest interval. |
+| thumbnails | Indexed reads count small images that Core Image creates on worker threads. Matroska counts the images that are new in the decoded run at each sample. The count includes the rest interval. |
 | steps, endTime | Frame actions in both directions and the final reported time in seconds for steps and drags |
 | activeSeconds, CPU%, EnergyJ | Input and observation interval, CPU time divided by elapsed time times 100, and change in process energy in joules. One busy core gives 100%. |
 | BeforeMiB, PeakMiB, AfterMiB | Physical footprint in MiB before playback or input, sampled every 25 ms during the active interval, and at rest. The rest sample is two seconds after the last input or the final pause. Quick runs use 0.2 seconds. |
@@ -73,6 +73,11 @@ The app and decoder columns use separate process counters from `proc_pid_rusage`
 - Identical pictures share an ID. The benchmark uses the nearest matching frame in the run. Picture hits cannot distinguish two copies. The tests also check the reported time and frame number.
 - Matroska has no exact Reel index. Its navigation checks cover times and estimates. The strip benchmark uses the current reported time as its reference. Rapid steps can coalesce. The travel count measures requested steps.
 - The indexed step checks wait for the picture and check it again one second later. A drag check from a pause requires the target picture at one second. A drag check from playback requires the target picture after the release, and then playback must continue from it.
+- The mark check reads the current frame directly after each release, before mpv shows it.
+- The moving checks count pictures during a 4 second fine drag and a 4 second skim. They run on clips with more than 5 seconds between keyframes, because an exact seek is slow there. Matroska gets the fine drag, and a sweep that counts slider inputs.
+- The travel check compares each slot, each change tick, and the picture after rapid travel with reversals. On indexed clips, a short travel after a rest must show no empty slot.
+- The jump check leaves a 4K strip that still loads. The count of thumbnails shows if the abandoned frames were still decoded.
+- The end check drags to the end of the file and back.
 - The rate check compares the first and last new picture over a sample of at least 1.6 seconds after warmup. Slow rates use a longer sample. Redraws of the same picture do not count. After a seek and a resume, mpv can drop pictures while the audio output starts. The check samples up to three times until the rate settles. It permits 15% error for frame quantization and draw timing. It uses clips with unique IDs.
 - The copy checks read PNGs from FrameGrabber. The export check adds the asset offset to both marked range boundaries. It decodes the exported clip with FFmpeg to check the first and last visible IDs.
 - Each trial group opens a new player for each clip. Scenarios share the player and thumbnail cache within that group. A filtered run can have a different cache state. Use the same filters, clips, build, power mode, and display for both reports. Repeat the baseline to measure variation before you interpret small changes.

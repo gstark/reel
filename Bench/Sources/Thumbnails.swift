@@ -28,28 +28,26 @@ final class Thumbnails {
 final class StripCounter {
     let driver: Driver
     let start = Thumbnails.shared.total
-    private var first: CGImage?
+    private var last: [CGImage] = []
     private var decoded = 0
 
     init(_ driver: Driver) {
         self.driver = driver
-        if driver.clip.estimated { first = batch.first?.image }
+        if driver.clip.estimated { last = batch }
     }
 
-    private var batch: [Thumbnail] {
+    private var batch: [CGImage] {
         guard let frames = Mirror(reflecting: driver.navigator).descendant("decoded") as? [Thumbnail]
         else { fatalError("Missing decoded strip batch") }
-        return frames
+        return frames.map(\.image)
     }
 
-    // The unindexed reader publishes the entire batch at once.
+    // The unindexed reader adds frames to the batch and keeps the ones it still needs.
     func sample() {
         guard driver.clip.estimated else { return }
         let images = batch
-        if let image = images.first?.image, image !== first {
-            first = image
-            decoded += images.count
-        }
+        decoded += images.filter { image in !last.contains { $0 === image } }.count
+        last = images
     }
 
     var count: Int { driver.clip.estimated ? decoded : Thumbnails.shared.total - start }

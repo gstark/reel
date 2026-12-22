@@ -15,6 +15,8 @@ struct Clip: Decodable {
     var url = URL(fileURLWithPath: ".")
     var name: String { url.deletingPathExtension().lastPathComponent }
     var estimated: Bool { url.pathExtension == "mkv" }
+    /// The longest time between keyframes. An exact seek decodes from the keyframe, so a long span makes it slow.
+    var keyframeSpan: Double { zip(keyframes, keyframes.dropFirst()).map { $1 - $0 }.max() ?? 0 }
     var repeated: Bool { changes.count < count - 1 }
 
     enum CodingKeys: CodingKey { case count, times, ids, changes, keyframes, rotation }

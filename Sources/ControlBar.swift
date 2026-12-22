@@ -57,7 +57,7 @@ final class ControlBar: NSView {
         slider.action = #selector(scrub)
         slider.onRelease = { [weak self] in
             guard let self else { return }
-            player.seek(to: slider.doubleValue, exact: true)
+            player.endScrub(at: frameStart(at: slider.doubleValue))
             update()
         }
         slider.contextMenu = { [weak self] in
@@ -156,8 +156,15 @@ final class ControlBar: NSView {
     @objc private func forward30() { player.seek(by: 30) }
     @objc private func scrub() {
         // The slower levels are for exact positions, so they seek to the exact frame.
-        player.seek(to: slider.doubleValue, exact: slider.level != .normal)
+        let exact = slider.level != .normal
+        player.scrub(to: exact ? frameStart(at: slider.doubleValue) : slider.doubleValue, exact: exact)
         update()
+    }
+
+    /// mpv shows the first frame that starts at or after an exact seek time. The frame under the
+    /// pointer can start earlier, so seek to its start.
+    private func frameStart(at time: Double) -> Double {
+        frameIndex.map { $0.times[$0.frame(at: time)] } ?? time
     }
 
     // MARK: - Helpers

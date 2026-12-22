@@ -45,6 +45,8 @@ extension Driver {
             step(false)
             check(await until(2) { player.position < previous && abs((middle?.time ?? -1) - player.position) < 0.001 },
                   "\(label) backward step updates time")
+            await movingChecks(42, label: label)
+            await travelChecks(42)
             return
         }
         check(Thumbnails.shared.total > initialCount, "\(label) count strip decodes")
@@ -63,12 +65,133 @@ extension Driver {
         }
         await dragChecks(start, label: label)
         await skimCheck(start)
+        await fastStepCheck(start)
+        await laterSeekCheck(start)
+        await endCheck(start)
+        await travelChecks(start)
+        if clip.keyframeSpan > 5 {
+            await movingChecks(start, label: label)
+            await abandonCheck()
+        }
         if clip.repeated {
             await changeChecks()
         } else {
             await playbackChecks()
             await fileChecks()
         }
+    }
+
+    /// A slow seek must not hold back the slider, and new seeks must not hold back the picture.
+    /// The moves take 4 seconds, because the time of one 4K seek varies between 0.3 and 1.3 seconds.
+    func movingChecks(_ start: Int, label: String) async {
+        guard await prepare(start) else { return check(false, "\(label) long fine drag setup \(evidence)") }
+        let fine = await drag(.fine, samples: 240)
+        let updates = fine.metrics(times: clip.times, ids: clip.ids, draws: FrameProbe.shared.draws)["updates"] ?? 0
+        check(updates >= 4, "\(label) \(Int(updates)) pictures while a fine drag moves")
+        await wait(1)
+        let deep = skimStart
+        if !clip.estimated, await prepare(deep), await until(2, { fullStrip && middle?.number == deep + 1 }) {
+            let skim = await skim(samples: 240)
+            let updates = skim.metrics(times: clip.times, ids: clip.ids, draws: FrameProbe.shared.draws)["updates"] ?? 0
+            check(updates >= 2, "\(label) \(Int(updates)) pictures while a skim moves")
+            navigator.select(clip.times[start])
+        }
+        guard clip.estimated else { return }
+        let sweep = await drag(.sweep, samples: 120)
+        let rate = sweep.metrics(times: clip.times, ids: clip.ids, draws: [])["inputHz"] ?? 0
+        check(rate >= 12, "\(label) \(Int(rate)) slider inputs per second in a sweep")
+        await wait(1)
+    }
+
+    /// A skip right after a frame seek. The frame seek must not hold the strip or the marks back.
+    func laterSeekCheck(_ start: Int) async {
+        guard await prepare(start) else { return check(false, "\(clip.name) later seek setup \(evidence)") }
+        navigator.select(clip.times[start])
+        controller.skipForward(nil)
+        let agrees = { self.player.position > self.clip.times[start] + 4
+            && self.stripAgrees(at: self.clip.frame(self.player.position + 0.0005)) }
+        check(await until(3) { agrees() } && navigator.currentFrame == clip.frame(player.position + 0.0005),
+              "\(clip.name) strip follows a skip after a frame seek, "
+              + "middle \((middle?.number ?? 0) - 1) \(evidence)")
+    }
+
+    /// The end of the file is the place where mpv has the least to report. The next drag must still work.
+    func endCheck(_ start: Int) async {
+        guard await prepare(start) else { return check(false, "\(clip.name) end setup \(evidence)") }
+        _ = await drag(fine: false, samples: 24) { 0.5 + 0.5 * $0 }
+        let last = clip.count - 1
+        check(await until(3) { matches(last) && middle?.number == clip.count },
+              "\(clip.name) drag to the end expected \(last) \(evidence)")
+        let back = await drag(fine: false, samples: 24) { 1 - 0.53 * $0 }
+        let target = clip.frame(back.aims.last?.seconds ?? 0)
+        check(await until(3) { matches(target) }, "\(clip.name) drag back from the end expected \(target) \(evidence)")
+    }
+
+    /// The strip, its ticks, and the picture show the same place after rapid travel with reversals.
+    func travelChecks(_ start: Int) async {
+        guard await prepare(start) else { return check(false, "\(clip.name) travel setup \(evidence)") }
+        var target = start
+        for delta in [10, 10, -10, 10, -10, 10] {
+            for _ in 0..<4 {
+                scroll(delta)
+                target += delta
+                await wait(0.01)
+            }
+        }
+        // mpv can combine frame steps in Matroska, so the picture decides where the travel ended.
+        let agrees = { self.stripAgrees(at: self.clip.estimated ? self.clip.frame(self.player.position) : target) }
+        let settled = await until(4) { agrees() }
+        await wait(0.5)
+        check(settled && agrees(), "\(clip.name) strip, ticks, and picture agree after travel, "
+              + "middle \(middle.map { clip.frame($0.time + 0.0005) } ?? -1) \(evidence)")
+        guard !clip.estimated else { return }
+        let half = strip.slotCount / 2
+        for delta in [half, -half, -half] {
+            // The strip read ahead at rest, so a short travel shows no empty slot.
+            await wait(1)
+            scroll(delta)
+            target += delta
+            let moved = await until(0.5) { middle?.number == target + 1 }
+            check(moved && fullStrip, "\(clip.name) \(delta) frames of travel use prefetched frames")
+            _ = await until(2) { stripAgrees(at: target) }
+        }
+    }
+
+    func stripAgrees(at frame: Int) -> Bool {
+        let half = strip.slotCount / 2
+        guard fullStrip, picture == clip.ids[frame], abs(player.position - clip.times[frame]) < 0.001 else { return false }
+        return zip(frame - half...frame + half, strip.slots).allSatisfy { expected, slot in
+            guard let slot, clip.times.indices.contains(expected) else { return false }
+            return abs(slot.time - clip.times[expected]) < 0.001
+                && slot.image.flatMap(PictureID.read) == clip.ids[expected]
+                && slot.changed == (expected > 0 && clip.ids[expected] != clip.ids[expected - 1])
+        }
+    }
+
+    /// A jump away from a strip that still loads must not decode the abandoned frames first.
+    func abandonCheck() async {
+        guard await prepare(100) else { return check(false, "\(clip.name) abandon setup \(evidence)") }
+        await wait(1)
+        let start = Thumbnails.shared.total
+        navigator.select(clip.times[1650])
+        await wait(0.1)
+        navigator.select(clip.times[450])
+        let filled = await until(2) { middle?.number == 451 && fullStrip }
+        let count = Thumbnails.shared.total - start
+        check(filled && count <= strip.slotCount + 5, "\(clip.name) \(count) thumbnails for one strip after a jump")
+        await wait(0.5)
+    }
+
+    /// Steps that arrive before mpv shows the earlier ones. In the 4K clip, one seek takes longer than the pause between steps.
+    func fastStepCheck(_ start: Int) async {
+        let count = 30
+        guard await prepare(start) else { return check(false, "\(clip.name) fast steps setup \(evidence)") }
+        for _ in 0..<count {
+            step(true)
+            await wait(0.05)
+        }
+        check(await until(2) { matches(start + count) && middle?.number == start + count + 1 },
+              "\(clip.name) \(count) fast steps expected \(start + count) \(evidence)")
     }
 
     func dragChecks(_ start: Int, label: String) async {
@@ -84,6 +207,10 @@ extension Driver {
                     check(false, "\(name) slider tracking"); continue
                 }
                 let target = clip.frame(last.seconds)
+                navigator.markIn()
+                check(navigator.currentFrame == target && navigator.inPoint.map(clip.frame) == target,
+                      "\(name) mark just after release \(navigator.inPoint ?? -1) expected \(target)")
+                navigator.clearMarks()
                 await wait(drag.release + 1 - now())
                 let draws = FrameProbe.shared.draws
                 let hit = draws.last(where: { $0.wall <= drag.release })?.id == clip.ids[target]

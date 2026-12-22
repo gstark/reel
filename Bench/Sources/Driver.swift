@@ -104,6 +104,10 @@ extension Driver {
     }
 
     func drag(_ gesture: Gesture, samples: Int) async -> Drag {
+        await drag(fine: gesture == .fine, samples: samples, path: gesture.fraction)
+    }
+
+    func drag(fine: Bool, samples: Int, path: @escaping (Double) -> Double) async -> Drag {
         // mpv callbacks need the main queue inside the tracking loop.
         await withCheckedContinuation { continuation in
             RunLoop.main.perform(inModes: [.default]) { [self] in
@@ -112,18 +116,37 @@ extension Driver {
                     guard let cell = slider.cell as? NSSliderCell else { fatalError("Missing slider cell") }
                     let bar = cell.barRect(flipped: slider.isFlipped)
                     @MainActor func event(_ index: Int) -> NSEvent {
-                        let fraction = gesture.fraction(Double(min(index, samples)) / Double(samples))
+                        let fraction = path(Double(min(index, samples)) / Double(samples))
                         let horizontal = bar.minX + cell.knobThickness / 2 + (bar.width - cell.knobThickness) * fraction
                         let type: NSEvent.EventType = index == 0 ? .leftMouseDown
                             : index > samples ? .leftMouseUp : .leftMouseDragged
                         return self.mouse(type, self.slider, horizontal,
-                                          vertical: gesture == .fine && index > 0 ? 240 : 0)
+                                          vertical: fine && index > 0 ? 240 : 0)
                     }
                     let tracking = Tracking(driver: self, count: samples + 2, event: event)
                     continuation.resume(returning: tracking.run())
                 }
             }
         }
+    }
+
+    /// The middle frame for a skim: at the end of the first keyframe span, where exact seeks are slowest.
+    var skimStart: Int { clip.frame(clip.keyframes[1]) - strip.slotCount }
+
+    /// Move the pointer over the strip to the last slot and back to the first, one move for each 60 Hz tick.
+    func skim(samples: Int) async -> Drag {
+        let begin = now()
+        var aims = [Aim]()
+        for index in 0..<samples {
+            await wait(begin + Double(index) / 60 - now())
+            let phase = 2 * Double(index) / Double(samples - 1)
+            let slot = Int((Double(strip.slotCount - 1) * (1 - abs(1 - phase))).rounded())
+            let time = strip.slots[slot]?.time ?? 0
+            aims.append(Aim(wall: now(), seconds: time, position: player.position))
+            let offset = CGFloat(slot - strip.slotCount / 2) * (strip.slotWidth + 4)
+            strip.mouseMoved(with: mouse(.mouseMoved, strip, strip.bounds.midX + offset))
+        }
+        return Drag(aims: aims, release: now(), fine: false)
     }
 
     func scroll(_ count: Int) {
