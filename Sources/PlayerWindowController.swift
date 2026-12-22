@@ -16,6 +16,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
     private let content: PlayerContentView
     private let navigator: FrameNavigator
     private let shuttle: Shuttle
+    private let preview: TimelinePreview
     private let onClose: (PlayerWindowController) -> Void
     private var aspectRatio: CGFloat?
     private var hasFitVideo = false
@@ -43,6 +44,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         videoView = VideoView(player: player)
         controlBar = ControlBar(player: player)
         navigator = FrameNavigator(url: url, player: player)
+        preview = TimelinePreview(url: url)
         content = PlayerContentView(video: videoView, controlBar: controlBar, strip: navigator.strip)
         shuttle = Shuttle(player: player) { [weak navigator] in navigator?.step(by: $0) }
 
@@ -70,6 +72,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         controlBar.frameDuration = { [weak navigator] in navigator?.frameDuration ?? 1.0 / 30 }
         navigator.onStatus = { [weak self] in self?.showStatus($0) }
         controlBar.onStatus = { [weak self] in self?.showControlStatus($0) }
+        controlBar.onHover = { [weak self] in self?.previewTimeline($0) }
         navigator.onMarksChange = { [weak self] in
             guard let self else { return }
             controlBar.setMarks(in: navigator.inPoint, out: navigator.outPoint)
@@ -107,6 +110,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
             self?.frameIndex = index
             self?.controlBar.frameIndex = index
             self?.navigator.index = index
+            self?.preview.start(index: index)
         }
 
         // Show the window anyway if mpv never reports a size.
@@ -125,6 +129,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
     private func videoSizeChanged(_ size: CGSize) {
         aspectRatio = size.width / size.height
         navigator.strip.aspectRatio = size.width / size.height
+        // mpv shows the cover of an audio file as a video track, and it gives the size before the rotation.
+        if player.string("current-tracks/video/albumart") != "yes" {
+            let isQuarterTurn = (player.int("video-params/rotate") ?? 0) % 180 != 0
+            preview.videoSize = isQuarterTurn ? CGSize(width: size.height, height: size.width) : size
+        }
         hasVideo = true
         // Fit only once. Later size changes (for example, a new aspect ratio in
         // the stream) must not undo the user's own window size.
@@ -208,7 +217,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         content.showsStrip = visible
         navigator.isActive = visible
         window.contentMinSize.height += visible ? stripHeight : -stripHeight
-        guard !window.styleMask.contains(.fullScreen) else { return }
+        guard !window.styleMask.contains(.fullScreen) else {
+            // The bar moves, but the window keeps its size.
+            preview.hide()
+            return
+        }
 
         if visible {
             var frame = window.frame
@@ -236,6 +249,16 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         }
     }
 
+    // MARK: - Timeline preview
+
+    /// Show the frame under the pointer on the slider. nil hides it. The control wheel can cover the
+    /// slider, and then the pointer is on the wheel.
+    private func previewTimeline(_ hover: ScrubSlider.Hover?) {
+        guard let hover, let window, wheel.superview == nil else { return preview.hide() }
+        preview.show(hover.time, of: player.duration, at: window.convertPoint(toScreen: NSPoint(x: hover.x, y: 0)).x,
+                     bar: window.convertToScreen(controlBar.convert(controlBar.bounds, to: nil)), in: window)
+    }
+
     // MARK: - Control wheel
 
     private static let leftControlKeyCode: UInt16 = 59
@@ -253,6 +276,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
 
     private func openWheel() {
         guard let window, wheel.superview == nil, window.attachedSheet == nil else { return }
+        preview.hide()
         let pointer = window.mouseLocationOutsideOfEventStream
         wheel.open(in: content, at: content.frame.contains(pointer) ? pointer : nil)
     }
@@ -318,9 +342,17 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
         videoView.useColorProfile(of: window?.screen)
     }
 
-    func windowDidResignKey(_ notification: Notification) { closeWheel() }
+    func windowDidResignKey(_ notification: Notification) {
+        closeWheel()
+        preview.hide()
+    }
+
+    func windowDidResize(_ notification: Notification) { preview.hide() }
+    func windowWillEnterFullScreen(_ notification: Notification) { preview.hide() }
+    func windowWillExitFullScreen(_ notification: Notification) { preview.hide() }
 
     func windowWillClose(_ notification: Notification) {
+        preview.close()
         navigator.close()
         exports.cancel()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }

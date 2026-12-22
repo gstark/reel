@@ -24,12 +24,15 @@ struct Thumbnail {
 /// When a frame index exists (MP4 and MOV), AVFoundation decodes the frames in order.
 /// For other files, a hidden mpv instance steps from frame to frame.
 /// One read decodes at a time. The next one waits until a canceled read stops.
-final class FrameReader {
+final class FrameReader: @unchecked Sendable {
     private let url: URL
     private let index: FrameIndex?
     private let asset: AVURLAsset
     private let video: Task<VideoTrack?, Never>
     private let queue = DispatchQueue(label: "Reel.FrameReader", qos: .userInitiated)
+    /// The hidden mpv instance for `picture`, when no frame index exists. It stays open until this reader goes away.
+    /// Only `queue` uses it.
+    private var session: MPVSession?
 
     init(url: URL, index: FrameIndex?) {
         self.url = url
@@ -37,6 +40,11 @@ final class FrameReader {
         let asset = AVURLAsset(url: url)
         self.asset = asset
         video = Task { await VideoTrack.load(asset) }
+    }
+
+    deinit {
+        // mpv needs a moment to close, and the last reference often goes away on the main thread.
+        if let session { queue.async { session.close() } }
     }
 
     /// The frames in `range`, scaled to fit in `size` pixels, but not more than `count`.
@@ -70,10 +78,75 @@ final class FrameReader {
         }
     }
 
+    /// One frame for the timeline preview: the frame at `time`, or the keyframe at or before it.
+    /// nil instead of a keyframe that is not nearer to `time` than `distance`, because the caller already
+    /// has a better picture. Cancel the task to stop decoding.
+    func picture(at time: Double, exact: Bool, nearerThan distance: Double, fitting size: CGSize) async throws -> Thumbnail? {
+        let stop = StopFlag()
+        let track = index == nil ? nil : await video.value
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                queue.async { [self] in
+                    continuation.resume(with: Result {
+                        guard !stop.isSet else { return nil }
+                        guard let index else {
+                            return try sessionPicture(at: time, exact: exact, nearerThan: distance, fitting: size, stop: stop)
+                        }
+                        guard let track else { return nil }
+                        return try Self.picture(asset, track, index, at: time, exact: exact, nearerThan: distance,
+                                                fitting: size, stop: stop)
+                    })
+                }
+            }
+        } onCancel: {
+            stop.set()
+        }
+    }
+
     /// Decodes the frames in order with one pass from the keyframe before them.
     /// A request per frame (AVAssetImageGenerator) decodes from the keyframe again for each frame,
     /// and that is about ten times slower in files with keyframes far apart.
     private static func decode(_ asset: AVAsset, _ video: VideoTrack, _ index: FrameIndex, _ range: FrameRange, count: Int,
+                               fitting size: CGSize, stop: StopFlag, yield: (Thumbnail) -> Void) throws {
+        // The reader can return an extra sample at the start of the range that shows the frame before.
+        // Start one frame early, so that sample and the frame before are both skipped.
+        let before = index.times[max(index.frame(at: range.start) - 1, 0)] + index.assetOffset
+        // Start at the keyframe. The decoder needs those frames anyway, and the loop can stop at each one.
+        // Without them, the first sample of a 4K file can block for half a second.
+        let start = min(video.keyframe(before: before), before)
+        try decode(asset, video, index, range, from: start, count: count, fitting: size, stop: stop, yield: yield)
+    }
+
+    /// The frame at `time`, or the keyframe at or before it. A few frames can come before the keyframe that
+    /// they need, and there the frame itself takes its place.
+    private static func picture(_ asset: AVAsset, _ video: VideoTrack, _ index: FrameIndex, at time: Double, exact: Bool,
+                                nearerThan distance: Double, fitting size: CGSize, stop: StopFlag) throws -> Thumbnail? {
+        // Half a millisecond into each frame, because a rounded frame start can belong to the frame before.
+        let inside = 0.0005
+        let frame = index.times[index.frame(at: time)]
+        let keyframe = min(video.keyframe(before: frame + index.assetOffset + inside), frame + index.assetOffset)
+        let target = exact ? frame : index.times[index.frame(at: keyframe - index.assetOffset)]
+        guard exact || abs(time - target) < distance - inside else { return nil }
+        var picture: Thumbnail?
+        // Without an end, the reader decodes frames after the target that nobody needs.
+        try decode(asset, video, index, FrameRange(target...target), from: keyframe + inside,
+                   to: target + index.assetOffset + 2 * inside, count: 1, fitting: size, stop: stop) { picture = $0 }
+        return picture
+    }
+
+    private func sessionPicture(at time: Double, exact: Bool, nearerThan distance: Double, fitting size: CGSize,
+                                stop: StopFlag) throws -> Thumbnail? {
+        if session == nil { session = try MPVSession(source: url, start: time, exact: false) }
+        guard let session, session.seek(to: time, exact: exact, stop: stop), let position = session.position,
+              // The screenshot takes about half of the time.
+              exact || abs(time - position) < distance - 0.0005, !stop.isSet,
+              let frame = session.screenshot(), let image = Self.scale(frame, fitting: size) else { return nil }
+        return Thumbnail(time: position, image: image, signature: Self.signature(of: image))
+    }
+
+    /// `start` and `end` are asset times.
+    private static func decode(_ asset: AVAsset, _ video: VideoTrack, _ index: FrameIndex, _ range: FrameRange,
+                               from start: Double, to end: Double = .infinity, count: Int,
                                fitting size: CGSize, stop: StopFlag, yield: (Thumbnail) -> Void) throws {
         // The decoder scales before the rotation, so a quarter turn swaps the width and the height.
         let shown = video.isQuarterTurn ? CGSize(width: video.size.height, height: video.size.width) : video.size
@@ -92,14 +165,9 @@ final class FrameReader {
         ])
         output.alwaysCopiesSampleData = false
         reader.add(output)
-        // The reader can return an extra sample at the start of the range that shows the frame before.
-        // Start one frame early, so that sample and the frame before are both skipped.
-        let before = index.times[max(index.frame(at: range.start) - 1, 0)] + index.assetOffset
-        // Start at the keyframe. The decoder needs those frames anyway, and the loop can stop at each one.
-        // Without them, the first sample of a 4K file can block for half a second.
-        let start = min(video.keyframe(before: before), before)
-        // The range can move while the read runs, so the loop finds the end and not the reader.
-        reader.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 1_000_000), end: .positiveInfinity)
+        // The range of a strip read can move while it runs, so the loop finds that end and not the reader.
+        reader.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 1_000_000),
+                                       end: end.isFinite ? CMTime(seconds: end, preferredTimescale: 1_000_000) : .positiveInfinity)
         guard reader.startReading() else { throw reader.error ?? CocoaError(.fileReadUnknown) }
         defer { reader.cancelReading() }
 

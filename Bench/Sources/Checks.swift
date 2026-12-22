@@ -27,6 +27,15 @@ func instrumentChecks() {
     check(wrong["exactMS"] == nil && wrong["held"] == 0, "reject a missed release despite matching time-pos")
 }
 
+/// The slider never gets near the edge of its own window, so this checks the rule without one.
+func previewEdgeCheck() {
+    let place = TimelinePreviewPanel.place(CGSize(width: 170, height: 120), pointer: 110,
+                                           bar: NSRect(x: 100, y: 100, width: 600, height: 44),
+                                           window: NSRect(x: 100, y: 100, width: 600, height: 400),
+                                           visible: NSRect(x: 0, y: -500, width: 2000, height: 1500))
+    check(place.minX == 100, "preview stays inside a wide window")
+}
+
 extension Driver {
     func regression() async {
         let label = clip.name + (clip.estimated ? " (times and estimates only)" : "")

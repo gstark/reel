@@ -56,6 +56,7 @@ final class Driver {
         window.ignoresMouseEvents = true
         window.alphaValue = 0
         window.animationBehavior = .none
+        panel.alphaValue = 0
         window.setFrameOrigin(NSPoint(x: -30000, y: 0))
         window.orderBack(nil)
         let fit = player.onVideoSize

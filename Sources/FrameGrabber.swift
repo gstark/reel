@@ -70,12 +70,13 @@ enum FrameGrabber {
 final class MPVSession {
     private let handle: OpaquePointer
 
-    init(source: URL, start: Double) throws {
+    /// `exact: false` starts at the keyframe at or before `start`, which is faster.
+    init(source: URL, start: Double, exact: Bool = true) throws {
         guard let handle = mpv_create() else { throw FrameGrabber.Failure(errorDescription: "mpv_create failed.") }
         self.handle = handle
         for (name, value) in [
             ("vo", "null"), ("ao", "null"), ("aid", "no"), ("sid", "no"),
-            ("pause", "yes"), ("hr-seek", "yes"), ("keep-open", "always"),
+            ("pause", "yes"), ("hr-seek", exact ? "yes" : "no"), ("keep-open", "always"),
             ("hwdec", "no"), ("start", String(start)),
         ] {
             mpv_set_option_string(handle, name, value)
@@ -103,6 +104,22 @@ final class MPVSession {
     var isAtEnd: Bool {
         var value: Int32 = 0
         return mpv_get_property(handle, "eof-reached", MPV_FORMAT_FLAG, &value) >= 0 && value != 0
+    }
+
+    /// Go to `time`, or to the keyframe at or before it. Returns false on failure, or when `stop` ends it early.
+    func seek(to time: Double, exact: Bool, stop: StopFlag) -> Bool {
+        while let event = mpv_wait_event(handle, 0)?.pointee, event.event_id != MPV_EVENT_NONE {}
+        guard command("seek", String(time), exact ? "absolute+exact" : "absolute+keyframes") >= 0 else { return false }
+        // An earlier seek that stopped early can still report its end. Only the end after this start counts.
+        // So this waits for the start also when `stop` is set.
+        guard waitForEvent(MPV_EVENT_SEEK, timeout: 3) else { return false }
+        let deadline = Date().addingTimeInterval(15)
+        while !stop.isSet, Date() < deadline {
+            guard let event = mpv_wait_event(handle, 0.02)?.pointee else { continue }
+            if event.event_id == MPV_EVENT_PLAYBACK_RESTART { return true }
+            if event.event_id == MPV_EVENT_END_FILE { return false }
+        }
+        return false
     }
 
     /// Show the next frame. Returns false at the end of the file.

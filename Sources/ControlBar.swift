@@ -21,6 +21,12 @@ final class ControlBar: NSView {
     var onStatus: ((String?) -> Void)?
     private var status: String?
 
+    /// The pointer moves over the slider, or leaves it (nil).
+    var onHover: ((ScrubSlider.Hover?) -> Void)? {
+        get { slider.onHover }
+        set { slider.onHover = newValue }
+    }
+
     /// The duration of one frame. The finest scrub level moves one frame for a few points of drag.
     var frameDuration: () -> Double = { 1.0 / 30 }
 
@@ -192,12 +198,13 @@ final class ControlBar: NSView {
     }
 
     static func format(_ seconds: Double, milliseconds: Bool = false) -> String {
-        let clamped = max(seconds, 0)
-        let total = Int(clamped)
+        // A frame start of 5.6 s can be 5.5999999 in floating point, and that must not show as 5.599.
+        let thousandths = Int(max(seconds, 0) * 1000 + 0.001)
+        let total = thousandths / 1000
         let (h, m, s) = (total / 3600, total / 60 % 60, total % 60)
         let text = h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
         guard milliseconds else { return text }
-        return text + String(format: ".%03d", Int((clamped - Double(total)) * 1000))
+        return text + String(format: ".%03d", thousandths % 1000)
     }
 }
 
@@ -220,8 +227,17 @@ final class ScrubSlider: NSSlider {
         }
     }
 
+    /// The pointer over the slider: the time that a click there goes to, and the place in the window.
+    struct Hover {
+        let time: Double
+        let x: CGFloat
+    }
+
     private(set) var isScrubbing = false
     private(set) var level = Level.normal
+    /// nil when the pointer leaves the slider, and when it does something else than look.
+    var onHover: ((Hover?) -> Void)?
+    private var hoverArea: NSTrackingArea?
     var onRelease: (() -> Void)?
     /// The right-click menu.
     var contextMenu: (() -> NSMenu?)?
@@ -258,22 +274,48 @@ final class ScrubSlider: NSSlider {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        contextMenu?() ?? super.menu(for: event)
+        onHover?(nil)
+        return contextMenu?() ?? super.menu(for: event)
     }
+
+    /// The value for a click at `point`. nil on the knob, because a click there keeps the value.
+    private func value(at point: NSPoint, in cell: NSSliderCell) -> Double? {
+        guard !cell.knobRect(flipped: isFlipped).insetBy(dx: -2, dy: -4).contains(point) else { return nil }
+        let bar = cell.barRect(flipped: isFlipped)
+        let fraction = (point.x - bar.minX - cell.knobThickness / 2) / max(bar.width - cell.knobThickness, 1)
+        return minValue + Double(min(max(fraction, 0), 1)) * (maxValue - minValue)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard isEnabled, let cell = cell as? NSSliderCell else { return }
+        let time = value(at: convert(event.locationInWindow, from: nil), in: cell) ?? doubleValue
+        onHover?(Hover(time: time, x: event.locationInWindow.x))
+    }
+
+    override func mouseExited(with event: NSEvent) { onHover?(nil) }
 
     override func mouseDown(with event: NSEvent) {
         guard isEnabled, let window, let cell = cell as? NSSliderCell else { return }
+        onHover?(nil)
         isScrubbing = true
         level = .normal
-        let bar = cell.barRect(flipped: isFlipped)
-        let travel = max(bar.width - cell.knobThickness, 1)
+        let travel = max(cell.barRect(flipped: isFlipped).width - cell.knobThickness, 1)
         let range = maxValue - minValue
 
-        // A click on the bar moves the knob there. A click on the knob keeps the value.
-        var lastX = convert(event.locationInWindow, from: nil).x
-        if !cell.knobRect(flipped: isFlipped).insetBy(dx: -2, dy: -4).contains(convert(event.locationInWindow, from: nil)) {
-            let fraction = (lastX - bar.minX - cell.knobThickness / 2) / travel
-            doubleValue = minValue + Double(min(max(fraction, 0), 1)) * range
+        // A click on the bar moves the knob there.
+        let start = convert(event.locationInWindow, from: nil)
+        var lastX = start.x
+        if let value = value(at: start, in: cell) {
+            doubleValue = value
             sendAction(action, to: target)
         }
 

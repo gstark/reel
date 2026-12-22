@@ -29,12 +29,17 @@ Task { @MainActor in
             exit(0)
         }
         instrumentChecks()
+        previewEdgeCheck()
         for clip in try Clip.load(options.clip) {
             await Screen.unlocked()
-            if clip.name == "phone-rotated" { try await windowChecks(clip) }
+            if clip.name == "phone-rotated" {
+                try await windowChecks(clip)
+                try await audioPreviewCheck(clip)
+            }
             let driver = Driver(clip)
-            defer { driver.window.close() }
+            defer { if driver.window.isVisible { driver.window.close() } }
             await driver.regression()
+            await driver.previewChecks()
             if clip.name == "screen-vfr" || clip.name == "bframes" { try await driver.cacheChecks() }
             guard !Screen.isLocked else { throw Problem("The screen locked during the checks. Run them again.") }
         }
