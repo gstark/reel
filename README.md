@@ -167,3 +167,7 @@ For development, run `xcodegen generate` and open `Reel.xcodeproj`.
 4. It writes `Casks/reel.rb` in the `gstark/tap` tap, then commits and pushes it.
 
 Install with `brew install gstark/tap/reel`.
+
+## Benchmarks and tests
+
+Install Homebrew FFmpeg for `ffmpeg` and `ffprobe`. Run `just test` for playback checks. Run `just bench --quick` for a short benchmark. Both commands build the separate ReelBench tool and make missing clips. See [Benchmarks and tests](Bench/README.md) for the metrics and comparison commands.

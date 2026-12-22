@@ -93,3 +93,25 @@ targets:
         ENABLE_HARDENED_RUNTIME: NO
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         GENERATE_INFOPLIST_FILE: NO
+
+  ReelBench:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Sources
+        excludes: [main.swift, Info.plist, Reel.icon]
+      - path: Bench/Sources
+    dependencies:
+      - package: MPVKit
+        product: MPVKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gstark.ReelBench
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+        GENERATE_INFOPLIST_FILE: YES
+        GCC_PREPROCESSOR_DEFINITIONS: GL_SILENCE_DEPRECATION=1
+        OTHER_SWIFT_FLAGS: -Xcc -DGL_SILENCE_DEPRECATION
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        ENABLE_HARDENED_RUNTIME: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: NO

@@ -96,3 +96,46 @@ homebrew:
     git -C "$tap_dir" push
 
     echo "Released $version. Run 'brew install {{ tap }}/{{ cask }}' to install it."
+
+# Make the benchmark clips that are missing. --force makes all of them again.
+[positional-arguments]
+bench-clips *args:
+    @/bin/bash Bench/make-clips.sh "$@"
+
+_bench-build: generate
+    @/usr/bin/xcodebuild -project Reel.xcodeproj -scheme ReelBench -configuration Release -quiet \
+      -destination 'platform=macOS,arch=arm64' -derivedDataPath {{ derived }} build
+
+# Measure scrubbing, stepping, memory, and energy. See Bench/README.md for the options.
+[positional-arguments]
+bench *args: _bench-build bench-clips
+    @{{ derived }}/Build/Products/Release/ReelBench bench "$@"
+
+# Compare two benchmark reports from build/bench/
+bench-compare a b: _bench-build
+    @{{ derived }}/Build/Products/Release/ReelBench compare {{quote(a)}} {{quote(b)}}
+
+# Check frame accuracy against clips with known frames
+[positional-arguments]
+test *args: _bench-build bench-clips
+    #!/usr/bin/env bash
+    set -uo pipefail
+    tool="{{ derived }}/Build/Products/Release/ReelBench"
+    if (( $# )); then exec "$tool" test "$@"; fi
+    logs="$(/usr/bin/mktemp -d)"
+    trap '/bin/rm -rf "$logs"' EXIT
+    status=0
+    pids=()
+    # The small clips can share the Mac. The 4K clip runs alone, because load makes its seeks late.
+    for clip in build/bench-clips/*.json; do
+      name="$(/usr/bin/basename "$clip" .json)"
+      [[ "$name" == 4k-* ]] && continue
+      "$tool" test --clip "$name" > "$logs/$name" 2>&1 &
+      pids+=($!)
+    done
+    for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+    /bin/cat "$logs"/*
+    for clip in build/bench-clips/4k-*.json; do
+      "$tool" test --clip "$(/usr/bin/basename "$clip" .json)" || status=1
+    done
+    exit "$status"
