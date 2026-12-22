@@ -10,6 +10,7 @@ A minimal macOS video player. It uses libmpv for playback, the same engine as II
 - A double-click on the title bar toggles between "fill the screen" and the previous size.
 - The title bar and the control bar sit above and below the video. They never cover it. Only the timeline preview can cover a small part of the video, when there is no space below the control bar.
 - Window resizes keep the video aspect ratio.
+- Click the time in the control bar to cycle through the total duration, the remaining video time, and the time left at the current playback speed. During backward playback, the last mode shows the time to the start.
 - When playback is paused, the control bar shows the frame number and the time in milliseconds. For MP4 and MOV files, the frame number is exact, also for variable frame rate screen recordings. For other files, mpv estimates it ("≈").
 - mpv gets the display ICC profile, as in IINA. The profile updates when the window moves to another screen.
 

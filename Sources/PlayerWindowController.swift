@@ -416,6 +416,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
     private func changeSpeed(to speed: Double) {
         player.setPlaybackSpeed(speed)
         PlaybackSpeed.saved = speed
+        // After a shuttle, mpv has another speed and reports no change.
+        controlBar.update()
         showStatus("Speed \(PlaybackSpeed.label(speed))")
     }
 

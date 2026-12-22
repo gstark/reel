@@ -7,10 +7,25 @@ final class ControlBar: NSView {
     private let player: MPVPlayer
     private let playButton: NSButton
     private let slider = ScrubSlider()
-    private let timeLabel = NSTextField(labelWithString: "0:00 / 0:00")
+    private let timeLabel = NSButton(title: "", target: nil, action: nil)
+    private var timeMode = TimeMode.total
     /// The label width fits the longest time text for the file, so the slider keeps its width.
     private lazy var timeLabelWidth = timeLabel.widthAnchor.constraint(equalToConstant: 0)
     private var timeLabelWidthDuration: Double?
+
+    enum TimeMode: String {
+        case total = "Total duration"
+        case remaining = "Remaining time"
+        case realTime = "Remaining time at the current speed"
+
+        var next: TimeMode {
+            switch self {
+            case .total: .remaining
+            case .remaining: .realTime
+            case .realTime: .total
+            }
+        }
+    }
 
     /// Exact frame times. Without it, the frame number comes from mpv's estimate.
     var frameIndex: FrameIndex? {
@@ -71,11 +86,14 @@ final class ControlBar: NSView {
             return FrameMenu.make(time: player.position, frame: frameNumber(at: player.position))
         }
 
+        timeLabel.target = self
+        timeLabel.action = #selector(cycleTimeMode)
+        timeLabel.isBordered = false
+        timeLabel.refusesFirstResponder = true
         timeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        timeLabel.textColor = .secondaryLabelColor
+        timeLabel.contentTintColor = .secondaryLabelColor
         timeLabel.alignment = .right
-        timeLabel.setContentHuggingPriority(.required, for: .horizontal)
-        timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        setTimeMode(.total)
 
         let transport = NSStackView(views: [
             action(ControlBar.button("gobackward.30", "Back 30 seconds (⇧←)"), #selector(back30)),
@@ -113,10 +131,7 @@ final class ControlBar: NSView {
             slider.doubleValue = player.position
         }
         slider.fineSecondsPerPoint = frameDuration() / 6
-        let position = slider.isScrubbing ? slider.doubleValue : player.position
-        let milliseconds = player.isPaused || slider.isScrubbing
-        timeLabel.stringValue = "\(ControlBar.format(position, milliseconds: milliseconds)) / \(ControlBar.format(player.duration))"
-        fitTimeLabelWidth()
+        updateTimeLabel()
 
         let status = slider.isScrubbing ? slider.level.name : player.isPaused ? nil : speedText()
         if status != self.status {
@@ -125,26 +140,89 @@ final class ControlBar: NSView {
         }
     }
 
-    /// Sizes the label for the longest text: the position with milliseconds at the full duration.
-    /// The digits are monospaced, so every position of the file fits the same width.
+    @objc private func cycleTimeMode() { setTimeMode(timeMode.next) }
+
+    private func setTimeMode(_ mode: TimeMode) {
+        timeMode = mode
+        // Accessibility reads the cell, not the button.
+        timeLabel.cell?.setAccessibilityLabel("Position and \(mode.rawValue.lowercased())")
+        timeLabel.toolTip = "\(mode.rawValue). Click to show the \(mode.next.rawValue.lowercased())."
+        timeLabelWidthDuration = nil
+        updateTimeLabel()
+    }
+
+    private func updateTimeLabel() {
+        let position = slider.isScrubbing ? slider.doubleValue : player.position
+        let milliseconds = player.isPaused || slider.isScrubbing
+        // Space resumes forward at the playback speed, even after a shuttle.
+        let second = Self.timeText(timeMode, position: position, duration: player.duration,
+                                   speed: player.isPaused ? player.playbackSpeed : player.speed,
+                                   forward: player.isPaused || player.isForward)
+        let text = "\(Self.format(position, milliseconds: milliseconds)) / \(second)"
+        if timeLabel.title != text {
+            timeLabel.title = text
+            timeLabel.cell?.setAccessibilityValue(text)
+        }
+        fitTimeLabelWidth()
+    }
+
+    static func timeText(_ mode: TimeMode, position: Double, duration: Double,
+                         speed: Double = 1, forward: Bool = true) -> String {
+        guard duration > 0 else { return "--:--" }
+        let remaining = max(0, duration - position)
+        switch mode {
+        case .total: return format(duration)
+        case .remaining: return "−\(format(remaining))"
+        case .realTime:
+            let distance = forward || position > duration ? remaining : position
+            return "−\(format(distance / speed)) at \(speedText(speed, forward: forward))"
+        }
+    }
+
+    // J and L can double any playback speed up to 16×.
+    private static let displaySpeeds: Set<Double> = {
+        var speeds: Set<Double> = [0.25, 16]
+        for step in PlaybackSpeed.steps {
+            var speed = step
+            while speed < 16 {
+                speeds.insert(speed)
+                speed *= 2
+            }
+        }
+        return speeds
+    }()
+
     private func fitTimeLabelWidth() {
-        guard player.duration != timeLabelWidthDuration, let font = timeLabel.font else { return }
-        timeLabelWidthDuration = player.duration
-        let longest = "\(ControlBar.format(player.duration, milliseconds: true)) / \(ControlBar.format(player.duration))"
-        let size = (longest as NSString).size(withAttributes: [.font: font])
-        // The text field draws its text a few points in from each edge.
-        timeLabelWidth.constant = ceil(size.width) + 6
+        let duration = player.duration
+        guard duration != timeLabelWidthDuration, let font = timeLabel.font else { return }
+        timeLabelWidthDuration = duration
+        // For an unknown duration the position can still grow into hours.
+        let position = duration > 0 ? Self.format(duration, milliseconds: true) : "99:59:59.999"
+        // Backward playback adds the arrow and can take the full duration at each speed.
+        let speeds = timeMode == .realTime ? Self.displaySpeeds : [1]
+        var width: CGFloat = 0
+        for speed in speeds {
+            let second = Self.timeText(timeMode, position: timeMode == .realTime ? duration : 0,
+                                       duration: duration, speed: speed, forward: false)
+            let text = "\(position) / \(second)" as NSString
+            width = max(width, text.size(withAttributes: [.font: font]).width)
+        }
+        timeLabelWidth.constant = ceil(width) + 6
     }
 
     /// "◀ 2×" while playing backward or at another speed than normal.
     private func speedText() -> String? {
         guard player.speed != 1 || !player.isForward else { return nil }
-        let speed = switch player.speed {
+        return Self.speedText(player.speed, forward: player.isForward)
+    }
+
+    private static func speedText(_ speed: Double, forward: Bool) -> String {
+        let label = switch speed {
         case 0.25: "¼×"
         case 0.5: "½×"
-        default: String(format: "%g×", player.speed)
+        default: PlaybackSpeed.label(speed)
         }
-        return (player.isForward ? "" : "◀ ") + speed
+        return (forward ? "" : "◀ ") + label
     }
 
     /// The one-based frame number. Without a frame index, it is mpv's estimate for the current position.

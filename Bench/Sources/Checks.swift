@@ -25,6 +25,27 @@ func instrumentChecks() {
           "detect a wrong frame and a 50 ms correction")
     let wrong = drag.metrics(times: [0, 1], ids: [0, 1], draws: [draws[0]])
     check(wrong["exactMS"] == nil && wrong["held"] == 0, "reject a missed release despite matching time-pos")
+    timeLabelChecks()
+}
+
+private func timeLabelChecks() {
+    check(ControlBar.timeText(.total, position: 40, duration: 1800) == "30:00", "total duration")
+    check(ControlBar.timeText(.remaining, position: 1046, duration: 1800, speed: 2) == "−12:34",
+          "remaining media time ignores speed")
+    check(ControlBar.timeText(.realTime, position: 60, duration: 1860, speed: 2) == "−15:00 at 2×",
+          "30 minutes left at double speed")
+    check(ControlBar.timeText(.realTime, position: 0, duration: 1800, speed: 0.25) == "−2:00:00 at ¼×",
+          "quarter speed adds hours")
+    check(ControlBar.timeText(.realTime, position: 40, duration: 1800, speed: 2, forward: false) == "−0:20 at ◀ 2×",
+          "backward playback ends at the start")
+    for mode in [ControlBar.TimeMode.total, .remaining, .realTime] {
+        check(ControlBar.timeText(mode, position: 40, duration: 0) == "--:--", "unknown duration for \(mode)")
+    }
+    check(ControlBar.timeText(.realTime, position: 60, duration: 60) == "−0:00 at 1×",
+          "show normal speed at the end")
+    check(ControlBar.timeText(.remaining, position: 61, duration: 60) == "−0:00", "position past the end")
+    check(ControlBar.timeText(.realTime, position: 61, duration: 60, speed: 2, forward: false) == "−0:00 at ◀ 2×",
+          "ignore a position past the end during backward playback")
 }
 
 /// The slider never gets near the edge of its own window, so this checks the rule without one.

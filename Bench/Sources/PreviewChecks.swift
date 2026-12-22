@@ -162,10 +162,10 @@ extension Driver {
         }
         await wait(0.3)
         let bar: ControlBar = field(controller, "controlBar")
-        let label: NSTextField = field(bar, "timeLabel")
+        let label: NSButton = field(bar, "timeLabel")
         let state = { [self] in
             let seek: UInt64 = field(player, "lastSeekID")
-            return ["\(seek) \(player.position) \(player.isPaused) \(picture ?? -1) \(label.stringValue) \(slider.doubleValue)"]
+            return ["\(seek) \(player.position) \(player.isPaused) \(picture ?? -1) \(label.title) \(slider.doubleValue)"]
                 + strip.slots.map { "\($0?.time ?? -1) \($0?.image.map { "\(Unmanaged.passUnretained($0).toOpaque())" } ?? "")" }
         }
         let before = state()
