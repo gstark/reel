@@ -10,6 +10,8 @@ struct Thumbnail {
     /// A tiny grayscale copy of the frame. It finds frames that differ from the frame before.
     let signature: [UInt8]
 
+    var byteCount: Int { image.bytesPerRow * image.height + signature.count }
+
     /// True when the two frames look different. Compression noise does not count.
     func differs(from other: Thumbnail) -> Bool {
         guard signature.count == other.signature.count else { return true }

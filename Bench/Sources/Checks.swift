@@ -158,9 +158,13 @@ extension Driver {
     }
 
     func stripAgrees(at frame: Int) -> Bool {
-        let half = strip.slotCount / 2
         guard fullStrip, picture == clip.ids[frame], abs(player.position - clip.times[frame]) < 0.001 else { return false }
-        return zip(frame - half...frame + half, strip.slots).allSatisfy { expected, slot in
+        return slotsAgree(at: frame)
+    }
+
+    func slotsAgree(at frame: Int) -> Bool {
+        let half = strip.slotCount / 2
+        return fullStrip && zip(frame - half...frame + half, strip.slots).allSatisfy { expected, slot in
             guard let slot, clip.times.indices.contains(expected) else { return false }
             return abs(slot.time - clip.times[expected]) < 0.001
                 && slot.image.flatMap(PictureID.read) == clip.ids[expected]

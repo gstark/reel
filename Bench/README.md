@@ -12,6 +12,7 @@ Run these commands from the project root.
 just bench-clips
 just test
 just test --clip phone-rotated
+just bench-memory 4k-long-gop
 just bench --quick --label smoke
 just bench --label baseline
 just bench --runs 5 --clip screen-vfr --scenario fine-paused --label candidate
@@ -25,7 +26,15 @@ just bench-compare build/bench/A.json build/bench/B.json
 - Use `--scenario` with `strip`, `skim`, `steps`, `sweep`, `bursts`, `reversals`, or `fine`. Add `-paused` or `-playing` to select a start state. The strip and the skim require a pause and take no suffix.
 - Replace A and B in the example with the two report names. The comparison uses B minus A. The percentage uses A as the base. A dash means that the value is unavailable.
 
-The test and benchmark recipes build Release into `build/`. They make missing clips. The executable is `build/Build/Products/Release/ReelBench`. Its commands are `test`, `bench`, and `compare`.
+The test and benchmark recipes build Release into `build/`. They make missing clips. The executable is `build/Build/Products/Release/ReelBench`. Its commands are `test`, `memory`, `bench`, and `compare`.
+
+## Memory
+
+`just bench-memory` measures one clip in its own process and prints a Markdown table. It reads the physical footprint of ReelBench. The decoder service has a separate footprint.
+
+The first sample follows a pause at frame 24. The tool advances by one strip at a time. For Matroska it advances by half a strip to keep one run of frames. Each seek must finish and fill the strip. Travel stops at or after frame 420. The tool samples the peak every 25 ms. The image count and cache size in the travel row are from the end of travel. Each image costs its row stride times its height, plus the size of its change signature.
+
+The tool waits for the idle interval. It then expands the window to the visible screen bounds and opens two more windows. The last sample comes one second after all three windows close. The memory command can run with a locked screen because it reads thumbnails directly. Compare results with the same screen lock state and display scale. Use the strip benchmark to measure the response to wheel input.
 
 ## Clips
 
@@ -76,6 +85,8 @@ The app and decoder columns use separate process counters from `proc_pid_rusage`
 - The mark check reads the current frame directly after each release, before mpv shows it.
 - The moving checks count pictures during a 4 second fine drag and a 4 second skim. They run on clips with more than 5 seconds between keyframes, because an exact seek is slow there. Matroska gets the fine drag, and a sweep that counts slider inputs.
 - The travel check compares each slot, each change tick, and the picture after rapid travel with reversals. On indexed clips, a short travel after a rest must show no empty slot.
+- The memory checks use a 2560-point window on screen-vfr and bframes. They check the 16 MiB budget after long travel. They check the pictures and change ticks again after a return trip. On Matroska, quick turns during a read must not leave a gap in the run of frames. An open strip must keep all nearby frames after 10 idle seconds. Playback must trim the cache when the strip closes. After another 10 seconds, the cache and the hidden slots must be empty. A pause must load the strip again.
+- The window check opens and closes eight phone-rotated windows. It checks six weak references per window. It compares the median footprint after closes 3 to 5 with the median after closes 6 to 8. Growth must stay below 64 MiB. The check also closes windows during file loading, a strip read, and a change search.
 - The jump check leaves a 4K strip that still loads. The count of thumbnails shows if the abandoned frames were still decoded.
 - The end check drags to the end of the file and back.
 - The rate check compares the first and last new picture over a sample of at least 1.6 seconds after warmup. Slow rates use a longer sample. Redraws of the same picture do not count. After a seek and a resume, mpv can drop pictures while the audio output starts. The check samples up to three times until the rate settles. It permits 15% error for frame quantization and draw timing. It uses clips with unique IDs.

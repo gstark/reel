@@ -23,10 +23,12 @@ final class FrameNavigator {
     var isActive = false {
         didSet {
             guard isActive != oldValue else { return }
+            resetIdleTimer()
             if isActive {
                 refresh()
             } else {
                 cancelRead()
+                trim(idle: true)
                 skimOrigin = nil
                 strip.clearHover()
             }
@@ -45,6 +47,11 @@ final class FrameNavigator {
     private var reader: FrameReader
     /// The change search has its own reader, so a long search does not hold up the strip.
     private var searchReader: FrameReader
+
+    private static let thumbnailBudget = 16 * 1024 * 1024
+    private var thumbnailBytes = 0
+    private static let idleInterval: TimeInterval = 10
+    private var idleTimer: Timer?
 
     /// Strip thumbnails by frame number, when a frame index exists.
     private var cache: [Int: Thumbnail] = [:]
@@ -73,9 +80,17 @@ final class FrameNavigator {
         strip.onLayoutChange = { [weak self] in self?.stripLayoutChanged() }
     }
 
+    func close() {
+        isActive = false
+        searchTask?.cancel()
+        idleTimer?.invalidate()
+        removeThumbnails()
+    }
+
     private var thumbnailSize = CGSize.zero
 
     private func stripLayoutChanged() {
+        if isActive { resetIdleTimer() }
         // A new slot count only needs more frames. A new slot size needs new thumbnails.
         if strip.thumbnailSize != thumbnailSize {
             thumbnailSize = strip.thumbnailSize
@@ -86,8 +101,69 @@ final class FrameNavigator {
 
     private func removeThumbnails() {
         cancelRead()
+        strip.slots = []
         cache = [:]
         decoded = []
+        decodedReachesEnd = false
+        thumbnailBytes = 0
+    }
+
+    private func resetIdleTimer() {
+        if let idleTimer {
+            idleTimer.fireDate = Date(timeIntervalSinceNow: Self.idleInterval)
+            return
+        }
+        idleTimer = .scheduledTimer(withTimeInterval: Self.idleInterval, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            idleTimer = nil
+            if isActive { trim(idle: true) } else { removeThumbnails() }
+        }
+    }
+
+    // Keep a strip on each side and the frame for the first change tick. Otherwise a read
+    // could discard the frames it just loaded and start again.
+    private func trim(idle: Bool = false) {
+        guard idle || thumbnailBytes > Self.thumbnailBudget else { return }
+        let time = center ?? stripCenter
+        let anchor = index?.frame(at: time) ?? decoded.lastIndex { $0.time <= time + 0.0005 } ?? 0
+        let radius = strip.slotCount + strip.slotCount / 2
+        let keep = (anchor - radius - 1)...(anchor + radius)
+        func distance(_ frame: Int) -> Int {
+            if keep.contains(frame) { return 0 }
+            let delta = frame - anchor
+            return abs(delta) * (delta * travel < 0 ? 2 : 1)
+        }
+
+        if index != nil {
+            if idle {
+                cache = cache.filter { keep.contains($0.key) }
+                thumbnailBytes = cache.values.reduce(0) { $0 + $1.byteCount }
+                return
+            }
+            while thumbnailBytes > Self.thumbnailBudget,
+                  let frame = cache.keys.max(by: { distance($0) < distance($1) }), !keep.contains(frame),
+                  let removed = cache.removeValue(forKey: frame) {
+                thumbnailBytes -= removed.byteCount
+            }
+            return
+        }
+
+        // A gap in the decoded run would shift all the slots after it.
+        var first = 0, last = decoded.count - 1
+        while first <= last && (idle || thumbnailBytes > Self.thumbnailBudget) {
+            let left = distance(first), right = distance(last)
+            if left == 0 && right == 0 { break }
+            if left > right {
+                thumbnailBytes -= decoded[first].byteCount
+                first += 1
+            } else {
+                thumbnailBytes -= decoded[last].byteCount
+                last -= 1
+                decodedReachesEnd = false
+            }
+        }
+        decoded.removeLast(decoded.count - last - 1)
+        decoded.removeFirst(first)
     }
 
     // MARK: - Current frame
@@ -200,8 +276,12 @@ final class FrameNavigator {
             }
         }
         let load = load && !videoFirst
-        if let last = self.center, last != center { travel = center > last ? 1 : -1 }
-        self.center = center
+        if self.center != center {
+            if let last = self.center { travel = center > last ? 1 : -1 }
+            self.center = center
+            resetIdleTimer()
+        }
+        trim()
         if let index {
             rebuildIndexed(index, center: index.frame(at: center), load: load)
         } else {
@@ -243,12 +323,9 @@ final class FrameNavigator {
         startRead(range) { [weak self] thumbnail in
             guard let self else { return false }
             let frame = index.frame(at: thumbnail.time)
-            isNew = isNew || cache[frame] == nil
-            cache[frame] = thumbnail
-            if cache.count > 2000 {
-                // The strip can be far from where this read started.
-                cache = cache.filter { abs($0.key - index.frame(at: self.center ?? 0)) < 500 }
-            }
+            let old = cache.updateValue(thumbnail, forKey: frame)
+            isNew = isNew || old == nil
+            thumbnailBytes += thumbnail.byteCount - (old?.byteCount ?? 0)
             rebuild(load: false)
             return true
         } finish: { [weak self] _ in
@@ -299,21 +376,30 @@ final class FrameNavigator {
     /// Add frames after the last decoded frame, or start again at `from` when it is not that frame.
     private func readRight(from: Double, to end: Double) {
         var isFirst = decoded.last?.time != from
+        var lastRead = from
         let wanted = center
         startRead(from...max(end, from)) { [weak self] thumbnail in
             guard let self else { return false }
             if isFirst {
                 decoded = []
+                thumbnailBytes = 0
                 decodedReachesEnd = false
                 isFirst = false
+            } else if decoded.last?.time != lastRead {
+                // `trim` removed the end of the run, so the next frame would leave a gap.
+                return false
             }
-            if decoded.last.map({ thumbnail.time > $0.time + 0.0005 }) ?? true { decoded.append(thumbnail) }
+            if decoded.last.map({ thumbnail.time > $0.time + 0.0005 }) ?? true {
+                decoded.append(thumbnail)
+                thumbnailBytes += thumbnail.byteCount
+                lastRead = thumbnail.time
+            }
             rebuild(load: false)
             return true
         } finish: { [weak self] isComplete in
             guard let self else { return }
             // mpv stops before the end of the range only at the end of the file.
-            decodedReachesEnd = !isComplete
+            decodedReachesEnd = !isComplete && decoded.last?.time == lastRead
             finishDecoded(from: wanted)
         }
     }
@@ -329,7 +415,10 @@ final class FrameNavigator {
                 frames.append(thumbnail)
                 return true
             }
-            self?.decoded.insert(contentsOf: frames, at: 0)
+            // `trim` can remove the start of the run during the read. Then the frames do not join.
+            guard let self, decoded.first?.time == end else { return false }
+            decoded.insert(contentsOf: frames, at: 0)
+            thumbnailBytes += frames.reduce(0) { $0 + $1.byteCount }
             return false
         } finish: { [weak self] _ in
             // Without a new frame, the same read would run again.
@@ -340,10 +429,6 @@ final class FrameNavigator {
     private func finishDecoded(from wanted: Double?) {
         let current = stripCenter
         let anchor = decodedFrame(at: current)
-        if let anchor, decoded.count > 500 {
-            decoded = Array(decoded[max(anchor - 200, 0)..<min(anchor + 200, decoded.count)])
-            decodedReachesEnd = false
-        }
         // When the frame of this position is still not there, only a new position helps.
         rebuild(load: anchor != nil || current != wanted)
     }
@@ -371,6 +456,7 @@ final class FrameNavigator {
             do {
                 for try await thumbnail in stream {
                     guard self?.read?.range === range else { return }
+                    self?.resetIdleTimer()
                     range.deliver(thumbnail.time)
                     guard receive(thumbnail) else { break }
                 }

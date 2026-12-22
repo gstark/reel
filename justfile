@@ -111,6 +111,10 @@ _bench-build: generate
 bench *args: _bench-build bench-clips
     @{{ derived }}/Build/Products/Release/ReelBench bench "$@"
 
+# Measure the memory of one clip in its own process
+bench-memory clip: _bench-build bench-clips
+    @{{ derived }}/Build/Products/Release/ReelBench memory --clip {{quote(clip)}}
+
 # Compare two benchmark reports from build/bench/
 bench-compare a b: _bench-build
     @{{ derived }}/Build/Products/Release/ReelBench compare {{quote(a)}} {{quote(b)}}

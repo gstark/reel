@@ -9,9 +9,9 @@ struct Options {
     var label = "run"
 
     init(_ arguments: [String]) throws {
-        let usage = Problem("Usage: ReelBench test [--clip NAME] | bench [--runs N] [--quick] "
+        let usage = Problem("Usage: ReelBench test [--clip NAME] | memory --clip NAME | bench [--runs N] [--quick] "
                             + "[--clip NAME] [--scenario NAME] [--label TEXT] | compare A.json B.json")
-        guard let command = arguments.first, ["test", "bench"].contains(command) else { throw usage }
+        guard let command = arguments.first, ["test", "bench", "memory"].contains(command) else { throw usage }
         self.command = command
         var args = arguments.dropFirst()
         while let option = args.popFirst() {
@@ -27,7 +27,7 @@ struct Options {
             default: throw usage
             }
         }
-        guard runs > 0 else { throw usage }
+        guard runs > 0, command != "memory" || clip != nil else { throw usage }
         runs = quick ? 1 : runs
     }
 }

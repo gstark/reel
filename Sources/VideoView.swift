@@ -42,9 +42,14 @@ final class VideoLayer: CAOpenGLLayer {
 
     override init(layer: Any) {
         let other = layer as! VideoLayer
-        pixelFormat = other.pixelFormat
-        glContext = other.glContext
+        pixelFormat = CGLRetainPixelFormat(other.pixelFormat)
+        glContext = CGLRetainContext(other.glContext)
         super.init(layer: layer)
+    }
+
+    deinit {
+        CGLReleaseContext(glContext)
+        CGLReleasePixelFormat(pixelFormat)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -91,6 +96,7 @@ final class VideoLayer: CAOpenGLLayer {
         CGLSetCurrentContext(glContext)
         mpv_render_context_set_update_callback(renderContext, nil, nil)
         mpv_render_context_free(renderContext)
+        CGLSetCurrentContext(nil)
         CGLUnlockContext(glContext)
     }
 

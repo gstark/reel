@@ -321,6 +321,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate, NSMenu
     func windowDidResignKey(_ notification: Notification) { closeWheel() }
 
     func windowWillClose(_ notification: Notification) {
+        navigator.close()
         exports.cancel()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         videoView.videoLayer.destroy()

@@ -22,12 +22,20 @@ Task { @MainActor in
             try await benchmark(options, clips: Clip.load(options.clip))
             exit(0)
         }
+        if options.command == "memory" {
+            let clips = try Clip.load(options.clip)
+            guard clips.count == 1 else { throw Problem("Select one clip with --clip NAME.") }
+            try await memoryReport(clips[0])
+            exit(0)
+        }
         instrumentChecks()
         for clip in try Clip.load(options.clip) {
             await Screen.unlocked()
+            if clip.name == "phone-rotated" { try await windowChecks(clip) }
             let driver = Driver(clip)
+            defer { driver.window.close() }
             await driver.regression()
-            driver.window.close()
+            if clip.name == "screen-vfr" || clip.name == "bframes" { try await driver.cacheChecks() }
             guard !Screen.isLocked else { throw Problem("The screen locked during the checks. Run them again.") }
         }
         print("\(checks) checks, \(failures) failures")

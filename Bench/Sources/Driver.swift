@@ -47,12 +47,6 @@ final class Driver {
         FrameProbe.shared.reset()
         FrameProbe.shared.portrait = clip.rotation == 90
         controller = PlayerWindowController(url: clip.url) { _ in }
-        func field<T>(_ object: Any, _ name: String) -> T {
-            guard let value = Mirror(reflecting: object).descendant(name) as? T else {
-                fatalError("Missing Reel field \(name)")
-            }
-            return value
-        }
         player = field(controller, "player")
         navigator = field(controller, "navigator")
         let bar: ControlBar = field(controller, "controlBar")
@@ -260,4 +254,11 @@ extension Driver {
     var fullStrip: Bool {
         strip.slots.count == strip.slotCount && strip.slots.allSatisfy { $0?.image != nil }
     }
+}
+
+func field<T>(_ object: Any, _ name: String) -> T {
+    guard let value = Mirror(reflecting: object).descendant(name) as? T else {
+        fatalError("Missing Reel field \(name)")
+    }
+    return value
 }
